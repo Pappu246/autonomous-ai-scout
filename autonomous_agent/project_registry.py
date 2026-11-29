@@ -114,7 +114,7 @@ def _profile(repo: dict[str, Any]) -> dict[str, Any]:
     return profile
 
 
-def build_project_registry(owner: str, previous: dict[str, dict[str, Any]] | None = None) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+def build_project_registry(owner: str, previous: dict[str, dict[str, Any]] | None = None) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Return current project profiles plus deterministic new/changed/removed sets."""
     previous = previous or {}
     discovered = discover_repositories(owner)
