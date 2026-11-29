@@ -14,7 +14,7 @@ DEFAULT_MAX_REPOSITORIES = 5000
 
 
 def _headers() -> dict[str, str]:
-    token = os.getenv("GITHUB_TOKEN", "").strip()
+    token = os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()()
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "autonomous-ai-scout/project-registry",
@@ -45,10 +45,14 @@ def _max_repositories() -> int:
 def _owned_repository_page(owner: str, page: int) -> list[dict[str, Any]] | None:
     # Authenticated /user/repos is required for authorized private repositories.
     # affiliation=owner prevents collaborator/org repositories from entering the registry.
-    if os.getenv("GITHUB_TOKEN", "").strip():
+    if os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip():
+        # Only a dedicated owner-scoped read token may call /user/repos.
+        # GITHUB_TOKEN is repository-scoped and cannot enumerate the owner's account.
         data = gh_get("/user/repos", {"affiliation": "owner", "per_page": DEFAULT_PAGE_SIZE, "page": page, "sort": "updated"})
     else:
-        data = gh_get(f"/users/{owner}/repos", {"per_page": DEFAULT_PAGE_SIZE, "page": page, "sort": "updated"})
+        # Public inventory remains available without a PAT; private repositories
+        # are intentionally omitted until SCOUT_GITHUB_READ_TOKEN is configured.
+        data = gh_get(f"/users/{owner}/repos", {"type": "owner", "per_page": DEFAULT_PAGE_SIZE, "page": page, "sort": "updated"})
     if data is None:
         return None
     return data if isinstance(data, list) else None
@@ -116,7 +120,7 @@ def build_project_registry(owner: str, previous: dict[str, dict[str, Any]] | Non
     discovered = discover_repositories(owner)
     if discovered is None:
         # Preserve the last known-good baseline on transient discovery failure.
-        return dict(previous), {"new": [], "changed": [], "removed": []}
+        return dict(previous), {"new": [], "changed": [], "removed": [], "discovery_status": "unavailable"}
 
     current: dict[str, dict[str, Any]] = {}
     for repo in discovered:
@@ -130,4 +134,4 @@ def build_project_registry(owner: str, previous: dict[str, dict[str, Any]] | Non
         for name in set(current) & set(previous)
         if current[name].get("fingerprint") != previous[name].get("fingerprint")
     )
-    return current, {"new": new, "changed": changed, "removed": removed}
+    return current, {"new": new, "changed": changed, "removed": removed, "discovery_status": "complete"}
