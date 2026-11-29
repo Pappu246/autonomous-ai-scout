@@ -14,7 +14,7 @@ DEFAULT_MAX_REPOSITORIES = 5000
 
 
 def _headers() -> dict[str, str]:
-    token = os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()()
+    token = os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "autonomous-ai-scout/project-registry",
