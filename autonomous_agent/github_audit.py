@@ -96,6 +96,14 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     results: list[dict[str, Any]] = []
     previous_registry = _load_state(PROJECT_REGISTRY_PATH)
     projects, changes = build_project_registry(owner, previous_registry)
+    if changes.get("discovery_status") != "complete":
+        results.append({
+            "repository": owner,
+            "severity": "warning",
+            "title": "Owner-wide repository discovery unavailable",
+            "detail": "GitHub repository inventory could not be refreshed; the last-known registry was preserved and no repositories were marked removed.",
+            "recommendation": "Configure SCOUT_GITHUB_READ_TOKEN with read-only access to owned repositories, then verify the next scheduled inventory refresh.",
+        })
     _save_state(PROJECT_REGISTRY_PATH, projects)
     for name in changes["new"]:
         results.append({"repository": name, "severity": "info", "title": "New GitHub repository discovered", "detail": "The project registry detected a repository not present in the previous persisted baseline.", "recommendation": "Classify and establish a health baseline during the next project-intelligence cycle."})
