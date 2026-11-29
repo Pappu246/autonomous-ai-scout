@@ -53,7 +53,7 @@ def test_discovery_failure_is_distinguished_from_empty_account(monkeypatch):
     previous = {"Pappu246/existing": {"full_name": "Pappu246/existing", "fingerprint": "old"}}
     projects, changes = build_project_registry("Pappu246", previous)
     assert projects == previous
-    assert changes == {"new": [], "changed": [], "removed": []}
+    assert changes == {"new": [], "changed": [], "removed": [], "discovery_status": "unavailable"}
 
 
 def test_authenticated_discovery_uses_owner_affiliation(monkeypatch):
@@ -64,7 +64,7 @@ def test_authenticated_discovery_uses_owner_affiliation(monkeypatch):
         return [_repo("Pappu246/private-project")]
 
     monkeypatch.setattr("autonomous_agent.project_registry.gh_get", fake_get)
-    monkeypatch.setenv("GITHUB_TOKEN", "present-but-never-logged")
+    monkeypatch.setenv("SCOUT_GITHUB_READ_TOKEN", "present-but-never-logged")
     repos = discover_repositories("Pappu246")
 
     assert repos is not None
@@ -87,3 +87,23 @@ def test_registry_reports_new_changed_and_removed_projects(monkeypatch):
     assert changes["new"] == ["Pappu246/new-project"]
     assert changes["changed"] == ["Pappu246/solo-ai-v2"]
     assert changes["removed"] == ["Pappu246/removed-project"]
+    assert changes["discovery_status"] == "complete"
+
+
+def test_actions_github_token_does_not_use_owner_endpoint(monkeypatch):
+    calls = []
+
+    def fake_get(path, params=None):
+        calls.append((path, params))
+        return [_repo("Pappu246/public-project")]
+
+    monkeypatch.setattr("autonomous_agent.project_registry.gh_get", fake_get)
+    monkeypatch.setenv("GITHUB_TOKEN", "repository-scoped-token")
+    monkeypatch.delenv("SCOUT_GITHUB_READ_TOKEN", raising=False)
+
+    repos = discover_repositories("Pappu246")
+
+    assert repos is not None
+    assert repos[0]["full_name"] == "Pappu246/public-project"
+    assert calls[0][0] == "/users/Pappu246/repos"
+    assert calls[0][1]["type"] == "owner"
