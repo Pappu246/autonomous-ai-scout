@@ -119,7 +119,11 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     previous_intelligence = _load_state(PROJECT_INTELLIGENCE_PATH)
     profiles = dict(previous_profiles)
     intelligence = dict(previous_intelligence)
-    candidates = sorted(set(changes["new"]) | set(changes["changed"]) | {name for name in projects if name not in previous_profiles})
+    candidates = (
+        sorted(set(changes["new"]) | set(changes["changed"]) | {name for name in projects if name not in previous_profiles})
+        if changes.get("discovery_status") == "complete"
+        else []
+    )
     for name in candidates[: _max_project_profiles()]:
         metadata = projects.get(name, {})
         if metadata.get("fork") or metadata.get("archived") or name in exclude:
@@ -144,6 +148,8 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     _save_state(PROJECT_INTELLIGENCE_PATH, intelligence)
 
     for name, profile in sorted(projects.items()):
+        if changes.get("discovery_status") != "complete":
+            break
         if name in exclude or profile.get("fork") or profile.get("archived"):
             continue
         for finding in audit_repository(name):
