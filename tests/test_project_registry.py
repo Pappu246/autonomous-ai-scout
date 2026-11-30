@@ -107,3 +107,21 @@ def test_actions_github_token_does_not_use_owner_endpoint(monkeypatch):
     assert repos[0]["full_name"] == "Pappu246/public-project"
     assert calls[0][0] == "/users/Pappu246/repos"
     assert calls[0][1]["type"] == "owner"
+
+
+
+def test_registry_cap_overflow_is_not_reported_as_complete(monkeypatch):
+    pages = {
+        1: [_repo("Pappu246/one"), _repo("Pappu246/two")],
+        2: [_repo("Pappu246/three")],
+    }
+    monkeypatch.setenv("SCOUT_MAX_REPOSITORIES", "2")
+    monkeypatch.delenv("SCOUT_GITHUB_READ_TOKEN", raising=False)
+    monkeypatch.setattr(
+        "autonomous_agent.project_registry.gh_get",
+        lambda path, params=None: pages.get(params["page"], []),
+    )
+
+    # A capped/truncated inventory is unavailable, not a successful complete
+    # inventory. This prevents false "removed repository" events.
+    assert discover_repositories("Pappu246") is None
