@@ -65,6 +65,7 @@ jobs:
             state/project_registry.json
             state/project_profiles.json
             state/project_intelligence.json
+            state/project_audit_cursor.json
 
   publish:
     needs: scout
@@ -93,7 +94,8 @@ jobs:
             state/scout_state.json \
             state/project_registry.json \
             state/project_profiles.json \
-            state/project_intelligence.json
+            state/project_intelligence.json \\
+            state/project_audit_cursor.json
           do
             cp "$RUNNER_TEMP/scout-state/$(basename "$file")" "$file"
           done
