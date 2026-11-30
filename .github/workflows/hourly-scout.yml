@@ -29,6 +29,45 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Checkout previous state branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: autonomous-scout-state
+          path: scout-state-branch
+          persist-credentials: false
+      - name: Hydrate previous state from state branch
+        run: |
+          set -euo pipefail
+          # The source checkout (github.sha) is the execution code. Previous
+          # persisted state lives on autonomous-scout-state and must be loaded
+          # from there, not from stale main state files. Copy only the explicit
+          # previous-state artifacts; never overwrite source code.
+          # Failure policy (see docs): missing optional files keep the source
+          # checkout version; malformed JSON fails visibly so corrupt state is
+          # never silently treated as valid empty state.
+          for file in \
+            state/scout_state.json \
+            state/project_registry.json \
+            state/project_profiles.json \
+            state/project_intelligence.json \
+            state/opportunity_history.json \
+            state/project_audit_cursor.json
+          do
+            src="scout-state-branch/$file"
+            if [ -f "$src" ]; then
+              mkdir -p "$(dirname "$file")"
+              cp "$src" "$file"
+              echo "hydrated $file from autonomous-scout-state"
+            else
+              echo "optional previous state not found, keeping source checkout version: $file"
+            fi
+          done
+          # Validate hydrated JSON so malformed persisted state fails visibly
+          # instead of being silently converted to empty state by the Scout.
+          python3 -c "import json, sys; [json.load(open(f)) for f in ['state/scout_state.json', 'state/project_registry.json', 'state/project_profiles.json', 'state/project_intelligence.json', 'state/opportunity_history.json']]"
+          if [ -f state/project_audit_cursor.json ]; then
+            python3 -c "import json; json.load(open('state/project_audit_cursor.json'))"
+          fi
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -67,6 +106,7 @@ jobs:
             state/project_profiles.json
             state/project_intelligence.json
             state/project_audit_cursor.json
+            state/opportunity_history.json
 
   publish:
     needs: scout
@@ -96,13 +136,14 @@ jobs:
             state/project_registry.json \
             state/project_profiles.json \
             state/project_intelligence.json \
-            state/project_audit_cursor.json
+            state/project_audit_cursor.json \
+            state/opportunity_history.json
           do
             cp "$RUNNER_TEMP/scout-state/$(basename "$file")" "$file"
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/latest_report.md state/scout_state.json state/project_registry.json state/project_profiles.json state/project_intelligence.json state/project_audit_cursor.json
+          git add state/latest_report.md state/scout_state.json state/project_registry.json state/project_profiles.json state/project_intelligence.json state/project_audit_cursor.json state/opportunity_history.json
           git diff --cached --quiet && exit 0
           git commit -m "chore: update autonomous scout state"
           git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
