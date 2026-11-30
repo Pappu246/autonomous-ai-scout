@@ -96,7 +96,10 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     results: list[dict[str, Any]] = []
     previous_registry = _load_state(PROJECT_REGISTRY_PATH)
     projects, changes = build_project_registry(owner, previous_registry)
-    if changes.get("discovery_status") != "complete":
+    # Older callers/tests may provide the original change-set shape; the real
+    # registry builder always supplies an explicit status.
+    discovery_status = changes.get("discovery_status", "complete")
+    if discovery_status != "complete":
         results.append({
             "repository": owner,
             "severity": "warning",
@@ -121,7 +124,7 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     intelligence = dict(previous_intelligence)
     candidates = (
         sorted(set(changes["new"]) | set(changes["changed"]) | {name for name in projects if name not in previous_profiles})
-        if changes.get("discovery_status") == "complete"
+        if discovery_status == "complete"
         else []
     )
     for name in candidates[: _max_project_profiles()]:
@@ -148,7 +151,7 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     _save_state(PROJECT_INTELLIGENCE_PATH, intelligence)
 
     for name, profile in sorted(projects.items()):
-        if changes.get("discovery_status") != "complete":
+        if discovery_status != "complete":
             break
         if name in exclude or profile.get("fork") or profile.get("archived"):
             continue
