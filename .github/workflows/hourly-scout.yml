@@ -99,7 +99,7 @@ jobs:
           done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/latest_report.md state/scout_state.json state/project_registry.json state/project_profiles.json state/project_intelligence.json
+          git add state/latest_report.md state/scout_state.json state/project_registry.json state/project_profiles.json state/project_intelligence.json state/project_audit_cursor.json
           git diff --cached --quiet && exit 0
           git commit -m "chore: update autonomous scout state"
           git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
