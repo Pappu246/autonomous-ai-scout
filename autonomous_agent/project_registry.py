@@ -2,15 +2,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from typing import Any
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 API = "https://api.github.com"
 TIMEOUT = httpx.Timeout(15.0, connect=8.0)
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_REPOSITORIES = 5000
+
+# Dedicated-token identity classifications (C-4). Only IDENTITY_VERIFIED with a
+# login matching SCOUT_OWNER may drive owner-scoped discovery. Everything else
+# must yield an unavailable discovery result, never a complete empty inventory.
+IDENTITY_ABSENT = "token_absent"
+IDENTITY_VERIFIED = "verified"
+IDENTITY_MISMATCH = "token_identity_mismatch"
+IDENTITY_ENDPOINT_UNAVAILABLE = "identity_endpoint_unavailable"
+IDENTITY_AUTH_FAILURE = "authentication_failure"
+IDENTITY_RATE_LIMITED = "rate_limited"
+IDENTITY_MALFORMED = "malformed_identity_response"
 
 
 def _headers() -> dict[str, str]:
@@ -42,10 +56,81 @@ def _max_repositories() -> int:
         return DEFAULT_MAX_REPOSITORIES
 
 
+def _dedicated_read_token() -> str:
+    return os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip()
+
+
+def _fetch_token_identity() -> tuple[str, str]:
+    """Classify the dedicated read token's authenticated identity via GET /user.
+
+    Returns ``(classification, login)``. The token value itself is never
+    returned or logged. An absent dedicated token is not an error: public
+    discovery remains available without a PAT.
+    """
+    token = _dedicated_read_token()
+    if not token:
+        return IDENTITY_ABSENT, ""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "autonomous-ai-scout/project-registry",
+        "Authorization": f"Bearer {token}",
+    }
+    try:
+        response = httpx.get(API + "/user", headers=headers, timeout=TIMEOUT, follow_redirects=True)
+    except httpx.HTTPError:
+        return IDENTITY_ENDPOINT_UNAVAILABLE, ""
+    status = response.status_code
+    if status == 401:
+        return IDENTITY_AUTH_FAILURE, ""
+    if status == 429 or (status == 403 and response.headers.get("X-RateLimit-Remaining") == "0"):
+        return IDENTITY_RATE_LIMITED, ""
+    if status == 403:
+        return IDENTITY_AUTH_FAILURE, ""
+    if status >= 400:
+        return IDENTITY_ENDPOINT_UNAVAILABLE, ""
+    try:
+        payload = response.json()
+    except ValueError:
+        return IDENTITY_MALFORMED, ""
+    if not isinstance(payload, dict):
+        return IDENTITY_MALFORMED, ""
+    login = payload.get("login")
+    if not isinstance(login, str) or not login.strip():
+        return IDENTITY_MALFORMED, ""
+    return IDENTITY_VERIFIED, login.strip()
+
+
+def _identity_permits_discovery(classification: str, login: str, owner: str) -> bool:
+    """Gate owner-scoped discovery on a verified token identity (C-4).
+
+    Emits a safe diagnostic that identifies the failure class and the
+    authenticated login (never the token) so operators can fix configuration.
+    """
+    if classification == IDENTITY_VERIFIED and login.lower() == owner.lower():
+        return True
+    if classification == IDENTITY_VERIFIED:
+        logger.warning(
+            "SCOUT_GITHUB_READ_TOKEN identity mismatch: authenticated login %r does not match "
+            "SCOUT_OWNER %r; repository discovery is unavailable and the last-known registry "
+            "and profiles are preserved.",
+            login,
+            owner,
+        )
+    else:
+        logger.warning(
+            "SCOUT_GITHUB_READ_TOKEN identity verification failed (%s); repository discovery "
+            "is unavailable and the last-known registry and profiles are preserved.",
+            classification,
+        )
+    return False
+
+
 def _owned_repository_page(owner: str, page: int) -> list[dict[str, Any]] | None:
     # Authenticated /user/repos is required for authorized private repositories.
     # affiliation=owner prevents collaborator/org repositories from entering the registry.
-    if os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip():
+    # Callers must gate on _fetch_token_identity() first: a token belonging to a
+    # different account must never be allowed to define this owner's inventory.
+    if _dedicated_read_token():
         # Only a dedicated owner-scoped read token may call /user/repos.
         # GITHUB_TOKEN is repository-scoped and cannot enumerate the owner's account.
         data = gh_get("/user/repos", {"affiliation": "owner", "per_page": DEFAULT_PAGE_SIZE, "page": page, "sort": "updated"})
@@ -65,6 +150,12 @@ def discover_repositories(owner: str) -> list[dict[str, Any]] | None:
     discovery returned no repositories. This distinction prevents transient API failures
     from being misclassified as mass repository deletion.
     """
+    if _dedicated_read_token():
+        # C-4: never let a misconfigured token define this owner's inventory.
+        # A mismatched or unverifiable identity is unavailable, not a valid empty list.
+        classification, login = _fetch_token_identity()
+        if not _identity_permits_discovery(classification, login, owner):
+            return None
     repositories: list[dict[str, Any]] = []
     seen: set[str] = set()
     max_repositories = _max_repositories()

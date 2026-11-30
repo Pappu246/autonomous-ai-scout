@@ -231,6 +231,7 @@ def test_discovery_failure_preserves_hydrated_registry(
     monkeypatch.setattr(
         "autonomous_agent.project_registry.gh_get", lambda path, params=None: None
     )
+    monkeypatch.delenv("SCOUT_GITHUB_READ_TOKEN", raising=False)
     previous = github_audit._load_state(work / "state" / "project_registry.json")
     projects, changes = build_project_registry("Pappu246", previous)
     assert projects == registry

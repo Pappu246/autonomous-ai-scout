@@ -35,6 +35,7 @@ def test_discover_repositories_paginates_and_keeps_archived_and_forks(monkeypatc
 
     monkeypatch.setattr("autonomous_agent.project_registry.gh_get", fake_get)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("SCOUT_GITHUB_READ_TOKEN", raising=False)
     repos = discover_repositories("Pappu246")
 
     assert repos is not None
@@ -48,6 +49,7 @@ def test_discover_repositories_paginates_and_keeps_archived_and_forks(monkeypatc
 
 def test_discovery_failure_is_distinguished_from_empty_account(monkeypatch):
     monkeypatch.setattr("autonomous_agent.project_registry.gh_get", lambda path, params=None: None)
+    monkeypatch.delenv("SCOUT_GITHUB_READ_TOKEN", raising=False)
     assert discover_repositories("Pappu246") is None
 
     previous = {"Pappu246/existing": {"full_name": "Pappu246/existing", "fingerprint": "old"}}
@@ -63,7 +65,20 @@ def test_authenticated_discovery_uses_owner_affiliation(monkeypatch):
         calls.append((path, params))
         return [_repo("Pappu246/private-project")]
 
+    class _IdentityResponse:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self):
+            return {"login": "Pappu246"}
+
     monkeypatch.setattr("autonomous_agent.project_registry.gh_get", fake_get)
+    # C-4: identity is pre-checked via GET /user with the dedicated token
+    # before any owner-scoped inventory request is issued.
+    monkeypatch.setattr(
+        "autonomous_agent.project_registry.httpx.get",
+        lambda url, **kwargs: _IdentityResponse(),
+    )
     monkeypatch.setenv("SCOUT_GITHUB_READ_TOKEN", "present-but-never-logged")
     repos = discover_repositories("Pappu246")
 
