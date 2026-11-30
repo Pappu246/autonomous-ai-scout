@@ -69,7 +69,11 @@ def discover_repositories(owner: str) -> list[dict[str, Any]] | None:
     seen: set[str] = set()
     max_repositories = _max_repositories()
 
-    for page in range(1, (max_repositories + DEFAULT_PAGE_SIZE - 1) // DEFAULT_PAGE_SIZE + 1):
+    # Fetch one sentinel page beyond the configured cap. Reaching the cap is not
+    # proof that discovery is complete; treating a truncated list as complete
+    # could falsely mark every omitted repository as deleted.
+    max_pages = (max_repositories + DEFAULT_PAGE_SIZE - 1) // DEFAULT_PAGE_SIZE
+    for page in range(1, max_pages + 2):
         batch = _owned_repository_page(owner, page)
         if batch is None:
             return None
@@ -83,8 +87,8 @@ def discover_repositories(owner: str) -> list[dict[str, Any]] | None:
                 continue
             seen.add(full_name)
             repositories.append(repo)
-            if len(repositories) >= max_repositories:
-                return repositories
+            if len(repositories) > max_repositories:
+                return None
         if len(batch) < DEFAULT_PAGE_SIZE:
             break
     return repositories
