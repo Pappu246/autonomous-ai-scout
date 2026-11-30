@@ -17,6 +17,8 @@ PROJECT_REGISTRY_PATH = Path(os.getenv("SCOUT_PROJECT_REGISTRY_PATH", "state/pro
 PROJECT_PROFILES_PATH = Path(os.getenv("SCOUT_PROJECT_PROFILES_PATH", "state/project_profiles.json"))
 PROJECT_INTELLIGENCE_PATH = Path(os.getenv("SCOUT_PROJECT_INTELLIGENCE_PATH", "state/project_intelligence.json"))
 DEFAULT_MAX_PROJECT_PROFILES = 50
+DEFAULT_MAX_REPOSITORY_AUDITS = 50
+PROJECT_AUDIT_CURSOR_PATH = Path(os.getenv("SCOUT_PROJECT_AUDIT_CURSOR_PATH", "state/project_audit_cursor.json"))
 
 
 def _headers() -> dict[str, str]:
@@ -91,6 +93,30 @@ def _max_project_profiles() -> int:
         return DEFAULT_MAX_PROJECT_PROFILES
 
 
+
+def _max_repository_audits() -> int:
+    raw = os.getenv("SCOUT_MAX_REPOSITORY_AUDITS", str(DEFAULT_MAX_REPOSITORY_AUDITS)).strip()
+    try:
+        return max(1, min(int(raw), 500))
+    except ValueError:
+        return DEFAULT_MAX_REPOSITORY_AUDITS
+
+
+def _load_audit_cursor() -> int:
+    try:
+        value = json.loads(PROJECT_AUDIT_CURSOR_PATH.read_text(encoding="utf-8"))
+        return max(0, int(value))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return 0
+
+
+def _save_audit_cursor(value: int) -> None:
+    PROJECT_AUDIT_CURSOR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PROJECT_AUDIT_CURSOR_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value) + "\\n", encoding="utf-8")
+    tmp.replace(PROJECT_AUDIT_CURSOR_PATH)
+
+
 def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, Any]]:
     exclude = exclude or set()
     results: list[dict[str, Any]] = []
@@ -150,12 +176,21 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     _save_state(PROJECT_PROFILES_PATH, profiles)
     _save_state(PROJECT_INTELLIGENCE_PATH, intelligence)
 
-    for name, profile in sorted(projects.items()):
-        if discovery_status != "complete":
-            break
-        if name in exclude or profile.get("fork") or profile.get("archived"):
-            continue
-        for finding in audit_repository(name):
-            finding["repository"] = name
-            results.append(finding)
+    # Full repository audits make several API calls per repository. Rotate a
+    # bounded slice each run so large inventories do not exhaust GitHub's API
+    # budget or exceed the scheduled worker timeout.
+    if discovery_status == "complete":
+        eligible = [
+            name for name, profile in sorted(projects.items())
+            if name not in exclude and not profile.get("fork") and not profile.get("archived")
+        ]
+        if eligible:
+            start = _load_audit_cursor() % len(eligible)
+            count = min(_max_repository_audits(), len(eligible))
+            selected = [eligible[(start + offset) % len(eligible)] for offset in range(count)]
+            _save_audit_cursor((start + count) % len(eligible))
+            for name in selected:
+                for finding in audit_repository(name):
+                    finding["repository"] = name
+                    results.append(finding)
     return results
