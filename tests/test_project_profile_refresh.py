@@ -29,3 +29,13 @@ def test_incomplete_profile_refresh_preserves_previous_baseline(monkeypatch, tmp
 
     assert saved == previous
     assert any(f["title"] == "Project technical profile refresh incomplete" for f in findings)
+
+
+
+def test_project_audit_prefers_dedicated_owner_read_token(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "repository-scoped-token")
+    monkeypatch.setenv("SCOUT_GITHUB_READ_TOKEN", "owner-read-token")
+
+    headers = github_audit._headers()
+
+    assert headers["Authorization"] == "Bearer owner-read-token"
