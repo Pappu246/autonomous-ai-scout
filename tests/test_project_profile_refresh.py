@@ -39,3 +39,44 @@ def test_project_audit_prefers_dedicated_owner_read_token(monkeypatch):
     headers = github_audit._headers()
 
     assert headers["Authorization"] == "Bearer owner-read-token"
+
+
+
+def test_repository_audits_are_bounded_and_rotate(monkeypatch, tmp_path):
+    registry_path = tmp_path / "registry.json"
+    profiles_path = tmp_path / "profiles.json"
+    intelligence_path = tmp_path / "intelligence.json"
+    cursor_path = tmp_path / "cursor.json"
+    projects = {
+        f"Pappu246/project-{index}": {
+            "full_name": f"Pappu246/project-{index}",
+            "fingerprint": f"fingerprint-{index}",
+            "archived": False,
+            "fork": False,
+        }
+        for index in range(5)
+    }
+    registry_path.write_text(json.dumps(projects), encoding="utf-8")
+    profiles_path.write_text(json.dumps({name: {"fingerprint": "existing"} for name in projects}), encoding="utf-8")
+    intelligence_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(github_audit, "PROJECT_REGISTRY_PATH", registry_path)
+    monkeypatch.setattr(github_audit, "PROJECT_PROFILES_PATH", profiles_path)
+    monkeypatch.setattr(github_audit, "PROJECT_INTELLIGENCE_PATH", intelligence_path)
+    monkeypatch.setattr(github_audit, "PROJECT_AUDIT_CURSOR_PATH", cursor_path)
+    monkeypatch.setenv("SCOUT_MAX_REPOSITORY_AUDITS", "2")
+    monkeypatch.setattr(
+        github_audit,
+        "build_project_registry",
+        lambda owner, old: (projects, {"new": [], "changed": [], "removed": [], "discovery_status": "complete"}),
+    )
+    audited = []
+    monkeypatch.setattr(github_audit, "audit_repository", lambda name: audited.append(name) or [])
+
+    github_audit.audit_owner("Pappu246")
+    github_audit.audit_owner("Pappu246")
+
+    assert audited == [
+        "Pappu246/project-0", "Pappu246/project-1",
+        "Pappu246/project-2", "Pappu246/project-3",
+    ]
+    assert json.loads(cursor_path.read_text(encoding="utf-8")) == 4
