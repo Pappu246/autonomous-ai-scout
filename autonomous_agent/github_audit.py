@@ -176,6 +176,9 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
     _save_state(PROJECT_PROFILES_PATH, profiles)
     _save_state(PROJECT_INTELLIGENCE_PATH, intelligence)
 
+    # Ensure the cursor artifact exists even for empty or temporarily unavailable inventories.
+    _save_audit_cursor(_load_audit_cursor())
+
     # Full repository audits make several API calls per repository. Rotate a
     # bounded slice each run so large inventories do not exhaust GitHub's API
     # budget or exceed the scheduled worker timeout.
