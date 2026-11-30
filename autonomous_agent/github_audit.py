@@ -20,7 +20,7 @@ DEFAULT_MAX_PROJECT_PROFILES = 50
 
 
 def _headers() -> dict[str, str]:
-    token = os.getenv("GITHUB_TOKEN", "")
+    token = os.getenv("SCOUT_GITHUB_READ_TOKEN", "").strip() or os.getenv("GITHUB_TOKEN", "").strip()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "autonomous-ai-scout/0.2"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
