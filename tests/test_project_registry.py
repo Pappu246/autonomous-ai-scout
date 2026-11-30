@@ -111,8 +111,12 @@ def test_actions_github_token_does_not_use_owner_endpoint(monkeypatch):
 
 
 def test_registry_cap_overflow_is_not_reported_as_complete(monkeypatch):
+    first_page = [_repo("Pappu246/one"), _repo("Pappu246/two")]
+    # GitHub returns full pages of 100. Duplicate entries keep the unique
+    # inventory at the cap while forcing discovery to request its sentinel page.
+    first_page.extend([first_page[0]] * 98)
     pages = {
-        1: [_repo("Pappu246/one"), _repo("Pappu246/two")],
+        1: first_page,
         2: [_repo("Pappu246/three")],
     }
     monkeypatch.setenv("SCOUT_MAX_REPOSITORIES", "2")
