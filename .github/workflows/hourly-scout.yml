@@ -46,6 +46,7 @@ jobs:
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
+          SCOUT_GITHUB_READ_TOKEN: ${{ secrets.SCOUT_GITHUB_READ_TOKEN }}
           SCOUT_OWNER: Pappu246
           TASK_REQUEST: ${{ github.event.inputs.task || '' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
