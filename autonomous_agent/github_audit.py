@@ -113,7 +113,7 @@ def _load_audit_cursor() -> int:
 def _save_audit_cursor(value: int) -> None:
     PROJECT_AUDIT_CURSOR_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = PROJECT_AUDIT_CURSOR_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(value) + "\\n", encoding="utf-8")
+    tmp.write_text(json.dumps(value) + "\n", encoding="utf-8")
     tmp.replace(PROJECT_AUDIT_CURSOR_PATH)
 
 
