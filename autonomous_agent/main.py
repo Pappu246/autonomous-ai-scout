@@ -122,6 +122,16 @@ def run() -> ScoutReport:
     exclude = {os.getenv("GITHUB_REPOSITORY", ""), "Pappu246/autonomous-ai-scout"}
     raw_findings = audit_owner(owner, exclude=exclude)
     findings = [ProjectFinding(repository=x.get("repository", ""), severity=x.get("severity", "info"), title=x["title"], detail=x["detail"], recommendation=x["recommendation"]) for x in raw_findings]
+    inventory_path = Path(os.getenv("SCOUT_PROJECT_REGISTRY_PATH", "state/project_registry.json"))
+    try:
+        inventory_data = json.loads(inventory_path.read_text(encoding="utf-8"))
+        active_project_count = sum(
+            1 for profile in inventory_data.values()
+            if isinstance(profile, dict) and not profile.get("archived") and not profile.get("fork")
+        ) if isinstance(inventory_data, dict) else 0
+    except (OSError, json.JSONDecodeError):
+        active_project_count = 0
+    inventory_refresh_ok = not any(f.title == "Owner-wide repository discovery unavailable" for f in findings)
     findings.extend(analyze_project(ROOT, repository=os.getenv("GITHUB_REPOSITORY", "local")))
     findings.extend(analyze_dependencies(ROOT, repository=os.getenv("GITHUB_REPOSITORY", "local")))
 
@@ -140,11 +150,12 @@ def run() -> ScoutReport:
             queued_improvements += 1
 
     free_count = sum(1 for c in verified if c.access_status.value == "verified_free")
-    opportunities = build_opportunities(owner, len({f.repository for f in findings}), sum(1 for f in findings if f.severity == "high"), free_count)
+    opportunities = build_opportunities(owner, active_project_count, sum(1 for f in findings if f.severity == "high"), free_count)
     history = update_history(OPPORTUNITY_HISTORY_PATH, opportunities)
     report = ScoutReport(models=verified, project_findings=findings, opportunities=opportunities)
     fingerprint = _fingerprint(report)
     report.meaningful_change = fingerprint != previous.get("fingerprint", "") or any(f.changed for f in release_findings)
+    report.notes.append(f"Project inventory: {active_project_count} active owned repositories in the last-known registry; latest refresh {'succeeded' if inventory_refresh_ok else 'FAILED, previous inventory preserved'}.")
     report.notes.append("Free-only policy is enforced. No paid billing, quota bypass, or production deployment is performed automatically.")
     report.notes.append("Benchmarks are opt-in with ENABLE_FREE_BENCHMARKS=true; missing keys or disabled benchmarking never trigger paid fallback.")
     report.notes.append(f"Free benchmarks are capped at {_benchmark_limit()} calls per run; results are scored deterministically for routing and reporting.")

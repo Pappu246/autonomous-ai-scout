@@ -28,6 +28,21 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install
-        run: python -m pip install --upgrade pip && pip install -e . --no-deps && pip install -r requirements.lock
-      - name: Test
-        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . --no-deps
+          python -m pip install -r requirements.lock
+          python -m pip install -r requirements-coordinator-test.lock
+          python -c 'import embedded_postgres, psycopg'
+      - name: Test (unit and non-PostgreSQL)
+        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q --ignore=tests/test_postgres_coordinator.py
+      # C-6 hard gate: this step must fail if PostgreSQL dependencies are
+      # missing, the integration selection is absent/empty, any integration
+      # test skips, or the real embedded-server suite does not pass.
+      - name: PostgreSQL integration gate (real embedded server)
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          set -euo pipefail
+          python -c 'import embedded_postgres, psycopg'
+          python tools/postgres_ci_gate.py
