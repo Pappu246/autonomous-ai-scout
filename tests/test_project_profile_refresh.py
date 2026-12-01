@@ -9,6 +9,10 @@ def test_incomplete_profile_refresh_preserves_previous_baseline(monkeypatch, tmp
     registry_path = tmp_path / "registry.json"
     profiles_path = tmp_path / "profiles.json"
     intelligence_path = tmp_path / "intelligence.json"
+    # C-7: redirect cursor + failure ledger so test runs never rewrite real
+    # local state files.
+    ledger_path = tmp_path / "failures.json"
+    cursor_path = tmp_path / "cursor.json"
     previous = {
         "Pappu246/demo": {
             "full_name": "Pappu246/demo",
@@ -20,6 +24,8 @@ def test_incomplete_profile_refresh_preserves_previous_baseline(monkeypatch, tmp
     monkeypatch.setattr(github_audit, "PROJECT_REGISTRY_PATH", registry_path)
     monkeypatch.setattr(github_audit, "PROJECT_PROFILES_PATH", profiles_path)
     monkeypatch.setattr(github_audit, "PROJECT_INTELLIGENCE_PATH", intelligence_path)
+    monkeypatch.setattr(github_audit, "PROJECT_AUDIT_FAILURES_PATH", ledger_path)
+    monkeypatch.setattr(github_audit, "PROJECT_AUDIT_CURSOR_PATH", cursor_path)
     monkeypatch.setattr(github_audit, "build_project_registry", lambda owner, old: ({"Pappu246/demo": {"private": False}}, {"new": [], "changed": ["Pappu246/demo"], "removed": []}))
     monkeypatch.setattr(github_audit, "build_project_profile", lambda name, metadata: {"full_name": name, "incomplete": True})
     monkeypatch.setattr(github_audit, "audit_repository", lambda name: [])
@@ -47,6 +53,7 @@ def test_repository_audits_are_bounded_and_rotate(monkeypatch, tmp_path):
     profiles_path = tmp_path / "profiles.json"
     intelligence_path = tmp_path / "intelligence.json"
     cursor_path = tmp_path / "cursor.json"
+    ledger_path = tmp_path / "failures.json"
     projects = {
         f"Pappu246/project-{index}": {
             "full_name": f"Pappu246/project-{index}",
@@ -63,6 +70,7 @@ def test_repository_audits_are_bounded_and_rotate(monkeypatch, tmp_path):
     monkeypatch.setattr(github_audit, "PROJECT_PROFILES_PATH", profiles_path)
     monkeypatch.setattr(github_audit, "PROJECT_INTELLIGENCE_PATH", intelligence_path)
     monkeypatch.setattr(github_audit, "PROJECT_AUDIT_CURSOR_PATH", cursor_path)
+    monkeypatch.setattr(github_audit, "PROJECT_AUDIT_FAILURES_PATH", ledger_path)
     monkeypatch.setenv("SCOUT_MAX_REPOSITORY_AUDITS", "2")
     monkeypatch.setattr(
         github_audit,

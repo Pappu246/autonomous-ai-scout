@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,16 @@ PROJECT_INTELLIGENCE_PATH = Path(os.getenv("SCOUT_PROJECT_INTELLIGENCE_PATH", "s
 DEFAULT_MAX_PROJECT_PROFILES = 50
 DEFAULT_MAX_REPOSITORY_AUDITS = 50
 PROJECT_AUDIT_CURSOR_PATH = Path(os.getenv("SCOUT_PROJECT_AUDIT_CURSOR_PATH", "state/project_audit_cursor.json"))
+# C-7: failure-aware fair rotation ledger. Separate from the cursor (which
+# stays a plain non-negative integer, C-5-compatible) so a persistently
+# failing repository can be deferred with backoff instead of starving every
+# repository later in the rotation.
+PROJECT_AUDIT_FAILURES_PATH = Path(os.getenv("SCOUT_PROJECT_AUDIT_FAILURES_PATH", "state/project_audit_failures.json"))
+FAILURE_LEDGER_VERSION = 1
+DEFAULT_AUDIT_FAILURE_BACKOFF_THRESHOLD = 2
+DEFAULT_AUDIT_BACKOFF_BASE_SECONDS = 3600
+DEFAULT_AUDIT_BACKOFF_MAX_SECONDS = 86400
+FAILURE_MESSAGE_LIMIT = 200
 
 
 def _headers() -> dict[str, str]:
@@ -119,7 +130,155 @@ def _save_audit_cursor(value: int) -> None:
     tmp.replace(PROJECT_AUDIT_CURSOR_PATH)
 
 
-def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, Any]]:
+def _audit_failure_backoff_threshold() -> int:
+    raw = os.getenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", str(DEFAULT_AUDIT_FAILURE_BACKOFF_THRESHOLD)).strip()
+    try:
+        return max(1, min(int(raw), 50))
+    except ValueError:
+        return DEFAULT_AUDIT_FAILURE_BACKOFF_THRESHOLD
+
+
+def _audit_backoff_base_seconds() -> int:
+    raw = os.getenv("SCOUT_AUDIT_BACKOFF_BASE_SECONDS", str(DEFAULT_AUDIT_BACKOFF_BASE_SECONDS)).strip()
+    try:
+        return max(1, min(int(raw), 604800))
+    except ValueError:
+        return DEFAULT_AUDIT_BACKOFF_BASE_SECONDS
+
+
+def _audit_backoff_max_seconds() -> int:
+    raw = os.getenv("SCOUT_AUDIT_BACKOFF_MAX_SECONDS", str(DEFAULT_AUDIT_BACKOFF_MAX_SECONDS)).strip()
+    try:
+        return max(1, min(int(raw), 2592000))
+    except ValueError:
+        return DEFAULT_AUDIT_BACKOFF_MAX_SECONDS
+
+
+def _sanitize_failure_message(message: str) -> str:
+    """Collapse whitespace/control characters and truncate; never keep secrets."""
+    cleaned = " ".join(str(message).split())
+    return cleaned[:FAILURE_MESSAGE_LIMIT]
+
+
+def _backoff_delay_seconds(consecutive_failures: int, threshold: int, base_seconds: int, max_seconds: int) -> int:
+    """Bounded exponential backoff: base * 2^(failures - threshold), capped."""
+    over = max(0, consecutive_failures - threshold)
+    # Cap the exponent before shifting so huge counts cannot explode.
+    delay = base_seconds * (2 ** min(over, 30))
+    return min(delay, max_seconds)
+
+
+def _load_failure_ledger() -> tuple[dict[str, dict[str, Any]], bool]:
+    """Load the failure ledger. Returns (repositories, corrupt).
+
+    Missing file -> ({}, False): first run, backwards compatible.
+    Corrupt/unreadable/unknown-version file -> ({}, True): reset with an
+    honest warning rather than silently pretending audits succeeded.
+    """
+    try:
+        raw = json.loads(PROJECT_AUDIT_FAILURES_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, False
+    except (OSError, json.JSONDecodeError):
+        return {}, True
+    if not isinstance(raw, dict) or raw.get("version") != FAILURE_LEDGER_VERSION:
+        return {}, True
+    repositories = raw.get("repositories")
+    if not isinstance(repositories, dict):
+        return {}, True
+    cleaned: dict[str, dict[str, Any]] = {}
+    for name, entry in repositories.items():
+        if not isinstance(name, str) or not isinstance(entry, dict):
+            continue
+        try:
+            failures = int(entry.get("consecutive_failures", 0))
+        except (TypeError, ValueError):
+            continue
+        if failures < 0:
+            continue
+        cleaned[name] = {**entry, "consecutive_failures": failures}
+    return cleaned, False
+
+
+def _save_failure_ledger(repositories: dict[str, dict[str, Any]]) -> bool:
+    """Atomically persist the failure ledger; False on failure (never partial)."""
+    tmp: Path | None = None
+    try:
+        PROJECT_AUDIT_FAILURES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PROJECT_AUDIT_FAILURES_PATH.with_suffix(".tmp")
+        payload = {"version": FAILURE_LEDGER_VERSION, "repositories": repositories}
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(PROJECT_AUDIT_FAILURES_PATH)
+        return True
+    except OSError:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_in_backoff(entry: dict[str, Any] | None, now: datetime) -> bool:
+    if not entry:
+        return False
+    retry_at = _parse_timestamp(entry.get("next_retry_at"))
+    if retry_at is None:
+        return False
+    return now < retry_at
+
+
+def _record_failure(
+    entry: dict[str, Any] | None,
+    category: str,
+    message: str,
+    now: datetime,
+    threshold: int,
+    base_seconds: int,
+    max_seconds: int,
+) -> dict[str, Any]:
+    """Return the updated ledger entry after one honest failure."""
+    previous_failures = int((entry or {}).get("consecutive_failures", 0))
+    failures = previous_failures + 1
+    updated: dict[str, Any] = {
+        "consecutive_failures": failures,
+        "last_failure_at": now.isoformat(),
+        "next_retry_at": None,
+        "failure_category": category,
+        "failure_message": _sanitize_failure_message(message),
+        "last_success_at": (entry or {}).get("last_success_at"),
+    }
+    if failures >= threshold:
+        delay = _backoff_delay_seconds(failures, threshold, base_seconds, max_seconds)
+        updated["next_retry_at"] = (now + timedelta(seconds=delay)).isoformat()
+    return updated
+
+
+def _clear_failure_state(entry: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Successful audit: reset failure fields, keep honest last-success history."""
+    return {
+        "consecutive_failures": 0,
+        "last_failure_at": None,
+        "next_retry_at": None,
+        "failure_category": None,
+        "failure_message": None,
+        "last_success_at": now.isoformat(),
+    }
+
+
+def audit_owner(owner: str, exclude: set[str] | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
     exclude = exclude or set()
     results: list[dict[str, Any]] = []
     previous_registry = _load_state(PROJECT_REGISTRY_PATH)
@@ -189,39 +348,143 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
             name for name, profile in sorted(projects.items())
             if name not in exclude and not profile.get("fork") and not profile.get("archived")
         ]
+        # C-7: load the failure ledger only on complete discovery — an
+        # unavailable inventory must never modify cursor or failure state.
+        ledger_repositories, ledger_corrupt = _load_failure_ledger()
+        if ledger_corrupt:
+            results.append({
+                "repository": owner,
+                "severity": "warning",
+                "title": "Audit failure ledger reset",
+                "detail": "The persisted audit failure ledger was corrupt or unreadable and has been reset to empty; affected repositories will be retried without backoff.",
+                "recommendation": "Inspect state/project_audit_failures.json history if this repeats.",
+            })
+        # Removed-repository cleanup: entries for repos no longer in the
+        # registry are dropped (forks/archived stay but are never scheduled).
+        pruned = {
+            name: entry for name, entry in ledger_repositories.items() if name in projects
+        }
+        # A corrupt ledger is repaired (rewritten clean) on this run; pruning
+        # also marks the ledger dirty so the cleanup persists.
+        ledger_dirty = ledger_corrupt or len(pruned) != len(ledger_repositories)
+        ledger_repositories = pruned
         if eligible:
-            start = _load_audit_cursor() % len(eligible)
-            count = min(_max_repository_audits(), len(eligible))
-            selected = [eligible[(start + offset) % len(eligible)] for offset in range(count)]
+            n = len(eligible)
+            start = _load_audit_cursor() % n
+            count = min(_max_repository_audits(), n)
+            threshold = _audit_failure_backoff_threshold()
+            base_seconds = _audit_backoff_base_seconds()
+            max_seconds = _audit_backoff_max_seconds()
+            moment = now or datetime.now(timezone.utc)
+            audits_done = 0
             # C-5: advance the durable cursor only across a contiguous prefix of
-            # audits that completed successfully — never before the work runs.
-            # Semantics are at-least-once, not exactly-once: a crash after an
-            # audit completes but before its cursor save re-audits that
-            # repository on the next run. Duplicates are preferred over
-            # silently skipping unfinished work. The cursor file format (a
-            # single non-negative JSON integer) is unchanged.
-            for offset, name in enumerate(selected):
+            # work that completed — never before the work runs. C-7: a
+            # repository in backoff is deferred by the ledger (explicitly
+            # pending, never marked successful) and skipped so it cannot starve
+            # the rest of the rotation. Semantics remain at-least-once.
+            for offset in range(n):
+                if audits_done >= count:
+                    break
+                name = eligible[(start + offset) % n]
+                entry = ledger_repositories.get(name)
+                if _is_in_backoff(entry, moment):
+                    # Deferred by design: not an audit, not a success, not a
+                    # failure. The ledger's next_retry_at owns the retry.
+                    continue
+                audits_done += 1
                 try:
                     findings = audit_repository(name)
                 except Exception as exc:  # noqa: BLE001 - per-repository boundary
-                    # The audit did not complete: record it honestly and stop.
-                    # The cursor stays on this repository so the next run
-                    # retries it before the rotation advances.
-                    results.append({
+                    # The audit did not complete: record it honestly.
+                    message = f"{type(exc).__name__}: {str(exc)[:FAILURE_MESSAGE_LIMIT]}"
+                    updated = _record_failure(
+                        entry, "exception", message, moment,
+                        threshold, base_seconds, max_seconds,
+                    )
+                    ledger_repositories[name] = updated
+                    if not _save_failure_ledger(ledger_repositories):
+                        results.append({
+                            "repository": name,
+                            "severity": "warning",
+                            "title": "Audit failure ledger could not be persisted",
+                            "detail": "Recording this failure failed; the repository remains unmarked and will be retried from the cursor.",
+                            "recommendation": "Check filesystem permissions for state/project_audit_failures.json.",
+                        })
+                    ledger_dirty = True
+                    failure_finding = {
                         "repository": name,
                         "severity": "warning",
                         "title": "Repository audit failed",
-                        "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
-                        "recommendation": "The audit raised before completing; this repository was not marked audited and will be retried before the rotation cursor advances.",
-                    })
-                    break
+                        "detail": message,
+                        "recommendation": "The audit raised before completing; this repository was not marked audited and will be retried.",
+                    }
+                    results.append(failure_finding)
+                    if updated.get("next_retry_at"):
+                        results.append({
+                            "repository": name,
+                            "severity": "warning",
+                            "title": "Repository audit backoff scheduled",
+                            "detail": f"{updated['consecutive_failures']} consecutive failures; next retry at {updated['next_retry_at']}. {updated['failure_message']}",
+                            "recommendation": "Repeated failures defer this repository with bounded exponential backoff so the rest of the rotation keeps running.",
+                        })
+                    if not _is_in_backoff(updated, moment):
+                        # First failures (below threshold): keep C-5 semantics —
+                        # stop the rotation here so the next run retries first.
+                        break
+                    # Backoff is active: fairness — keep serving the others.
+                    continue
                 for finding in findings:
                     finding["repository"] = name
                     results.append(finding)
                 if any(f.get("audit_failed") for f in findings):
                     # Completed as a recorded failure (e.g. repository could
-                    # not be read). The warning above is already in results;
-                    # do not advance past it as if it had succeeded.
-                    break
-                _save_audit_cursor((start + offset + 1) % len(eligible))
+                    # not be read) — never a success.
+                    updated = _record_failure(
+                        entry, "read_failure", f"repository could not be read: {name}",
+                        moment, threshold, base_seconds, max_seconds,
+                    )
+                    ledger_repositories[name] = updated
+                    if not _save_failure_ledger(ledger_repositories):
+                        results.append({
+                            "repository": name,
+                            "severity": "warning",
+                            "title": "Audit failure ledger could not be persisted",
+                            "detail": "Recording this read failure failed; the repository remains unmarked and will be retried from the cursor.",
+                            "recommendation": "Check filesystem permissions for state/project_audit_failures.json.",
+                        })
+                    ledger_dirty = True
+                    if updated.get("next_retry_at"):
+                        results.append({
+                            "repository": name,
+                            "severity": "warning",
+                            "title": "Repository audit backoff scheduled",
+                            "detail": f"{updated['consecutive_failures']} consecutive failures; next retry at {updated['next_retry_at']}. {updated['failure_message']}",
+                            "recommendation": "Repeated failures defer this repository with bounded exponential backoff so the rest of the rotation keeps running.",
+                        })
+                    if not _is_in_backoff(updated, moment):
+                        break
+                    continue
+                # Genuine success: clear any recorded failure state first
+                # (crash between the two saves re-audits — at-least-once),
+                # then advance the cursor.
+                if entry is not None:
+                    ledger_repositories[name] = _clear_failure_state(entry, moment)
+                    if not _save_failure_ledger(ledger_repositories):
+                        results.append({
+                            "repository": name,
+                            "severity": "warning",
+                            "title": "Audit failure ledger could not be persisted",
+                            "detail": "The audit succeeded but clearing its failure state failed; a stale backoff entry may defer it until the recorded retry time.",
+                            "recommendation": "Check filesystem permissions for state/project_audit_failures.json.",
+                        })
+                    ledger_dirty = True
+                _save_audit_cursor((start + offset + 1) % n)
+        if ledger_dirty and not _save_failure_ledger(ledger_repositories):
+            results.append({
+                "repository": owner,
+                "severity": "warning",
+                "title": "Audit failure ledger could not be persisted",
+                "detail": "Failure-ledger changes this run could not be written; state on disk was left unchanged.",
+                "recommendation": "Check filesystem permissions for state/project_audit_failures.json.",
+            })
     return results

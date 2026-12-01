@@ -31,6 +31,7 @@ HYDRATED_FILES = [
     "state/project_intelligence.json",
     "state/opportunity_history.json",
     "state/project_audit_cursor.json",
+    "state/project_audit_failures.json",
 ]
 
 # Artifacts uploaded by the scout job and published to the state branch.
@@ -41,6 +42,8 @@ PERSISTED_FILES = [
     "state/project_profiles.json",
     "state/project_intelligence.json",
     "state/opportunity_history.json",
+    "state/project_audit_cursor.json",
+    "state/project_audit_failures.json",
 ]
 
 

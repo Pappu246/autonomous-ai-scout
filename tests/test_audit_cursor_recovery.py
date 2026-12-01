@@ -34,6 +34,9 @@ def _setup(monkeypatch, tmp_path, projects, *, max_audits: int, cursor_raw: str 
     profiles_path = tmp_path / "profiles.json"
     intelligence_path = tmp_path / "intelligence.json"
     cursor_path = tmp_path / "cursor.json"
+    # C-7: keep the failure ledger hermetic too — without this, entries from
+    # earlier tests leak through the default state/ path into later tests.
+    ledger_path = tmp_path / "failures.json"
 
     registry_path.write_text(json.dumps(projects), encoding="utf-8")
     # Pre-populate every profile so the profile-refresh candidate set is empty
@@ -49,6 +52,7 @@ def _setup(monkeypatch, tmp_path, projects, *, max_audits: int, cursor_raw: str 
     monkeypatch.setattr(github_audit, "PROJECT_PROFILES_PATH", profiles_path)
     monkeypatch.setattr(github_audit, "PROJECT_INTELLIGENCE_PATH", intelligence_path)
     monkeypatch.setattr(github_audit, "PROJECT_AUDIT_CURSOR_PATH", cursor_path)
+    monkeypatch.setattr(github_audit, "PROJECT_AUDIT_FAILURES_PATH", ledger_path)
     monkeypatch.setenv("SCOUT_MAX_REPOSITORY_AUDITS", str(max_audits))
     monkeypatch.setattr(
         github_audit,
