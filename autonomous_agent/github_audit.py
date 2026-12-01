@@ -131,9 +131,17 @@ def _save_audit_cursor(value: int) -> None:
 
 
 def _audit_failure_backoff_threshold() -> int:
+    """Parse the backoff threshold — never below 2 (C-7.1 safety invariant).
+
+    The first consecutive failure must always preserve C-5 semantics:
+    record honestly, stop the rotation on that repository, leave the
+    cursor on it, and retry it first next run. Backoff may only activate
+    from the second consecutive failure onwards, so environment
+    configuration can never lower the threshold below 2.
+    """
     raw = os.getenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", str(DEFAULT_AUDIT_FAILURE_BACKOFF_THRESHOLD)).strip()
     try:
-        return max(1, min(int(raw), 50))
+        return max(2, min(int(raw), 50))
     except ValueError:
         return DEFAULT_AUDIT_FAILURE_BACKOFF_THRESHOLD
 
@@ -252,6 +260,9 @@ def _record_failure(
     """Return the updated ledger entry after one honest failure."""
     previous_failures = int((entry or {}).get("consecutive_failures", 0))
     failures = previous_failures + 1
+    # C-7.1: enforce the invariant structurally — no caller (env-configured
+    # or otherwise) may activate backoff before the second failure.
+    threshold = max(2, int(threshold))
     updated: dict[str, Any] = {
         "consecutive_failures": failures,
         "last_failure_at": now.isoformat(),

@@ -287,14 +287,123 @@ def test_exponential_backoff_calculation_and_maximum_delay():
 
 
 def test_backoff_config_env_parsing_and_clamps(monkeypatch):
+    # C-7.1: values below the safety floor clamp to 2 (was 1 — the bug).
     monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", "0")
-    assert github_audit._audit_failure_backoff_threshold() == 1
+    assert github_audit._audit_failure_backoff_threshold() == 2
     monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", "not-a-number")
     assert github_audit._audit_failure_backoff_threshold() == 2
     monkeypatch.setenv("SCOUT_AUDIT_BACKOFF_BASE_SECONDS", "999999999")
     assert github_audit._audit_backoff_base_seconds() == 604800
     monkeypatch.setenv("SCOUT_AUDIT_BACKOFF_MAX_SECONDS", "abc")
     assert github_audit._audit_backoff_max_seconds() == 86400
+
+
+# ---------------------------------------------------------------------------
+# C-7.1: configuration cannot weaken the first-failure (C-5) invariant
+# ---------------------------------------------------------------------------
+
+
+def test_threshold_env_cannot_lower_below_two(monkeypatch):
+    for hostile in ("1", "0", "-5", "-999999", " 0 ", "+1"):
+        monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", hostile)
+        assert github_audit._audit_failure_backoff_threshold() == 2, hostile
+    # Invalid text safely falls back to the default floor.
+    for invalid in ("not-a-number", "", "   ", "2.5", "NaN", "None"):
+        monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", invalid)
+        assert github_audit._audit_failure_backoff_threshold() == 2, invalid
+    # Unset keeps the default.
+    monkeypatch.delenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", raising=False)
+    assert github_audit._audit_failure_backoff_threshold() == 2
+
+
+def test_very_large_threshold_and_delays_stay_bounded(monkeypatch):
+    monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", "999999999")
+    assert github_audit._audit_failure_backoff_threshold() == 50
+    # Exponent and result stay bounded for absurd failure counts.
+    delay = github_audit._backoff_delay_seconds(10**9, 50, 604800, 2592000)
+    assert isinstance(delay, int)
+    assert 1 <= delay <= 2592000
+    assert github_audit._backoff_delay_seconds(10**9, 2, 3600, 86400) == 86400
+    # With threshold=50 the first 49 failures never schedule a retry.
+    moment = NOW
+    entry = github_audit._record_failure(
+        None, "exception", "boom", moment, 50, 3600, 86400
+    )
+    assert entry["consecutive_failures"] == 1
+    assert entry["next_retry_at"] is None
+
+
+def test_base_max_combinations_remain_bounded(monkeypatch):
+    # Base greater than maximum: delay is capped at the maximum.
+    assert github_audit._backoff_delay_seconds(3, 2, 604800, 100) == 100
+    assert github_audit._backoff_delay_seconds(40, 2, 604800, 100) == 100
+    # Zero/negative config values clamp to >= 1 (no zero-division, no <0).
+    for hostile in ("0", "-1", "-99999"):
+        monkeypatch.setenv("SCOUT_AUDIT_BACKOFF_BASE_SECONDS", hostile)
+        assert github_audit._audit_backoff_base_seconds() == 1, hostile
+        monkeypatch.setenv("SCOUT_AUDIT_BACKOFF_MAX_SECONDS", hostile)
+        assert github_audit._audit_backoff_max_seconds() == 1, hostile
+    assert github_audit._backoff_delay_seconds(5, 2, 1, 1) == 1
+    # Defaults are preserved when unset: base 1h, max 24h.
+    monkeypatch.delenv("SCOUT_AUDIT_BACKOFF_BASE_SECONDS", raising=False)
+    monkeypatch.delenv("SCOUT_AUDIT_BACKOFF_MAX_SECONDS", raising=False)
+    assert github_audit._audit_backoff_base_seconds() == 3600
+    assert github_audit._audit_backoff_max_seconds() == 86400
+
+
+def test_threshold_one_env_cannot_change_first_failure_behaviour(monkeypatch, tmp_path):
+    """Hostile SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD=1 must be a no-op.
+
+    Run 1: first failure still stops the rotation on that repository with
+    no backoff scheduled (C-5). Run 2: it is retried first; only the
+    second consecutive failure activates backoff and fair continuation.
+    """
+    paths = _setup(monkeypatch, tmp_path, _projects(4), max_audits=4, cursor_value=0)
+    # Set the hostile value AFTER _setup (which clears backoff env vars) so
+    # every audit_owner call below runs with threshold env = "1".
+    monkeypatch.setenv("SCOUT_AUDIT_FAILURE_BACKOFF_THRESHOLD", "1")
+    assert github_audit._audit_failure_backoff_threshold() == 2
+    calls = _audit_stub(monkeypatch, raise_exc={"Pappu246/project-0"})
+
+    # Run 1 — first failure: honest record, stop, cursor stays, NO backoff.
+    github_audit.audit_owner("Pappu246", now=NOW)
+    assert calls == ["Pappu246/project-0"]
+    assert _read_cursor(paths["cursor"]) == 0
+    entry = _ledger_repo(paths["ledger"], "Pappu246/project-0")
+    assert entry["consecutive_failures"] == 1
+    assert entry["next_retry_at"] is None, "backoff must not activate on first failure"
+
+    # Run 2 — retried FIRST (C-5 recovery), fails again -> backoff activates
+    # and the walk continues so the others are served.
+    calls.clear()
+    github_audit.audit_owner("Pappu246", now=NOW)
+    assert calls[0] == "Pappu246/project-0", "first failure must be retried first"
+    for index in range(1, 4):
+        assert f"Pappu246/project-{index}" in calls
+    entry = _ledger_repo(paths["ledger"], "Pappu246/project-0")
+    assert entry["consecutive_failures"] == 2
+    assert entry["next_retry_at"] == (NOW + timedelta(seconds=3600)).isoformat()
+
+    # Run 3 — deferred while in backoff; others keep rotating.
+    calls.clear()
+    github_audit.audit_owner("Pappu246", now=NOW)
+    assert "Pappu246/project-0" not in calls
+    assert len(calls) == 3
+
+
+def test_record_failure_rejects_sub_two_threshold_directly():
+    """Structural guard: even a direct caller cannot bypass the invariant."""
+    moment = NOW
+    first = github_audit._record_failure(
+        None, "exception", "boom", moment, 1, 3600, 86400
+    )
+    assert first["consecutive_failures"] == 1
+    assert first["next_retry_at"] is None, "threshold=1 passed directly must be raised to 2"
+    second = github_audit._record_failure(
+        first, "exception", "boom", moment, 0, 3600, 86400
+    )
+    assert second["consecutive_failures"] == 2
+    assert second["next_retry_at"] == (moment + timedelta(seconds=3600)).isoformat()
 
 
 # ---------------------------------------------------------------------------
