@@ -48,7 +48,9 @@ def inventory_repositories(owner: str) -> list[dict[str, Any]]:
 def audit_repository(full_name: str) -> list[dict[str, Any]]:
     repo = gh_get(f"/repos/{full_name}") or {}
     if not repo:
-        return [{"severity": "warning", "title": "Repository could not be read", "detail": full_name, "recommendation": "Check repository visibility/token access."}]
+        # audit_failed is a structured signal for audit_owner: a read failure
+        # is a failed audit and must never advance the rotation cursor past it.
+        return [{"severity": "warning", "title": "Repository could not be read", "detail": full_name, "recommendation": "Check repository visibility/token access.", "audit_failed": True}]
     findings: list[dict[str, Any]] = []
     if not repo.get("has_issues"):
         findings.append({"severity": "info", "title": "GitHub Issues disabled", "detail": "Issue tracking is disabled for this repository.", "recommendation": "Enable Issues if this project benefits from structured engineering tasks."})
@@ -191,9 +193,35 @@ def audit_owner(owner: str, exclude: set[str] | None = None) -> list[dict[str, A
             start = _load_audit_cursor() % len(eligible)
             count = min(_max_repository_audits(), len(eligible))
             selected = [eligible[(start + offset) % len(eligible)] for offset in range(count)]
-            _save_audit_cursor((start + count) % len(eligible))
-            for name in selected:
-                for finding in audit_repository(name):
+            # C-5: advance the durable cursor only across a contiguous prefix of
+            # audits that completed successfully — never before the work runs.
+            # Semantics are at-least-once, not exactly-once: a crash after an
+            # audit completes but before its cursor save re-audits that
+            # repository on the next run. Duplicates are preferred over
+            # silently skipping unfinished work. The cursor file format (a
+            # single non-negative JSON integer) is unchanged.
+            for offset, name in enumerate(selected):
+                try:
+                    findings = audit_repository(name)
+                except Exception as exc:  # noqa: BLE001 - per-repository boundary
+                    # The audit did not complete: record it honestly and stop.
+                    # The cursor stays on this repository so the next run
+                    # retries it before the rotation advances.
+                    results.append({
+                        "repository": name,
+                        "severity": "warning",
+                        "title": "Repository audit failed",
+                        "detail": f"{type(exc).__name__}: {str(exc)[:200]}",
+                        "recommendation": "The audit raised before completing; this repository was not marked audited and will be retried before the rotation cursor advances.",
+                    })
+                    break
+                for finding in findings:
                     finding["repository"] = name
                     results.append(finding)
+                if any(f.get("audit_failed") for f in findings):
+                    # Completed as a recorded failure (e.g. repository could
+                    # not be read). The warning above is already in results;
+                    # do not advance past it as if it had succeeded.
+                    break
+                _save_audit_cursor((start + offset + 1) % len(eligible))
     return results
