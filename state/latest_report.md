@@ -1,6 +1,6 @@
 # Autonomous AI Scout Report
 
-Generated: 2026-12-06T11:00:40.991226+00:00
+Generated: 2026-12-06T19:33:40.865855+00:00
 Meaningful change: YES
 
 ## Verified free candidates
