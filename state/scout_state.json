@@ -1,23 +1,23 @@
 {
   "dashboard_path": "/home/runner/work/autonomous-ai-scout/autonomous-ai-scout/state/dashboard.md",
-  "fingerprint": "8c5be1fb3c9ff8825d9737466e49e566fc6fee56644aae1de6d612c5aafd01ff",
+  "fingerprint": "11bb3fafcedb6d16b42eedd5bf9a3088834c61d1303c018568184868a592cfaa",
   "improvement_proposals": [],
-  "last_run": "2026-12-27T16:42:32.999134+00:00",
+  "last_run": "2026-12-27T21:09:14.955045+00:00",
   "last_task": "",
   "meaningful_change": true,
   "opportunity_history_path": "/home/runner/work/autonomous-ai-scout/autonomous-ai-scout/state/opportunity_history.json",
   "pr_proposals": [],
   "release_hashes": {
-    "https://ai.google.dev/gemini-api/docs/changelog": "487df7051b875cd369999e294edfeffe750407fb5d24b30fd3aeef4d31d7dc2c",
-    "https://console.groq.com/docs/changelog": "2a5702d010dcd5e9fe1ab1b1fe32dbf98d9d57361978da487b3fdb5ab1b126ae",
-    "https://openrouter.ai/blog/announcements/": "ec82a9e25921179b491a8f1d9641f91b4d7d79db9c4093ddff412794430c5bc0",
+    "https://ai.google.dev/gemini-api/docs/changelog": "ba3d365378f989d10deca98648c181c250f62ff38dd14c4af098ee1049fb8fdc",
+    "https://console.groq.com/docs/changelog": "7e74e13419dba785f228a09f8e4839e23feaacbca01624fffb0c2ba1724e1f5a",
+    "https://openrouter.ai/blog/announcements/": "bb0c0d1875b867ee05ac91a2051dcc99fc76c28988f0b3703ceb09be9dffc38e",
     "https://openrouter.ai/models?pricing=free": "0ef2caa18e72f2c0ef4063bfda3e441fd0a2c17e96fa8add627b461f26b5413c"
   },
   "report_path": "/home/runner/work/autonomous-ai-scout/autonomous-ai-scout/state/latest_report.md",
   "source_hashes": {
-    "https://ai.google.dev/gemini-api/docs/pricing": "da982819c911bd93ce3deecf85a4e604f9db74cb15a3ee826fb5d4c96570c853",
-    "https://console.groq.com/docs/rate-limits": "42d53db9418e0142b01a8b5199270eee16752e1022e8c3dc3a26a5e6a473c571",
-    "https://openrouter.ai/pricing": "c3c2cce4f180ddd71eaeeec981d27d3bfca2eb9de8b1544643d6ca26d00dbf91"
+    "https://ai.google.dev/gemini-api/docs/pricing": "b66d9de9f8f4fbdd72dbc86459a274a058e879746d0781bf76c85bcac61f66e0",
+    "https://console.groq.com/docs/rate-limits": "ed618109ec073a674d0352834c061ea16df5577069fd9b29a25e06cda5b1ecf6",
+    "https://openrouter.ai/pricing": "55af36470caec3c8b83e7a4972b732f429e65706fe24af6305a00a7248031240"
   },
   "verified_free_models": [
     "gemini/gemini-3.8-flash",
